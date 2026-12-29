@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Coastal Rush — Three.js</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#07121b;font-family:system-ui,sans-serif}
+  #hud{position:fixed;inset:0;pointer-events:none;color:#fff;text-shadow:0 2px 8px #000}
+  #title{position:absolute;top:18px;left:22px;font-weight:800;letter-spacing:.16em;font-size:13px}
+  #speed{position:absolute;right:24px;bottom:22px;text-align:right;font-weight:800;font-size:34px}
+  #speed small{display:block;font-size:10px;letter-spacing:.2em;font-weight:600}
+  #help{position:absolute;left:22px;bottom:22px;font-size:12px;line-height:1.6;color:#e9e8df}
+  #vignette{position:fixed;inset:0;pointer-events:none;background:radial-gradient(ellipse at center,transparent 48%,rgba(4,9,17,.55) 100%);mix-blend-mode:multiply}
+  #grade{position:fixed;inset:0;pointer-events:none;background:linear-gradient(180deg,rgba(255,164,94,.08),rgba(18,34,62,.10));mix-blend-mode:soft-light}
+  #loading{position:fixed;inset:0;display:grid;place-items:center;color:#fff;background:#07121b;z-index:5;letter-spacing:.2em;font-size:12px}
+</style>
+</head>
+<body>
+<div id="loading">PRÉPARATION DE LA ROUTE…</div>
+<div id="hud"><div id="title">COASTAL RUSH <span style="color:#f5b36a">/ SUNSET RUN</span></div>
+<div id="help">↑ / W — accélérer<br>↓ / S — freiner · ← → / A D — tourner<br>Espace — frein à main · R — recommencer</div>
+<div id="speed"><span id="kmh">000</span><small>KM/H</small></div></div>
+<div id="grade"></div><div id="vignette"></div>
+
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { Sky } from 'three/addons/objects/Sky.js';
+import { Water } from 'three/addons/objects/Water.js';
+
+const loading=document.querySelector('#loading');
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0x9b6a56);
+scene.fog=new THREE.FogExp2(0x9c8174,.0062);
+const camera=new THREE.PerspectiveCamera(62,innerWidth/innerHeight,.1,900);
+camera.position.set(0,5,12);
+const renderer=new THREE.WebGLRenderer({antialias:true,powerPreference:'high-performance'});
+renderer.setSize(innerWidth,innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio,1.7));
+renderer.shadowMap.enabled=true;
+renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+renderer.outputColorSpace=THREE.SRGBColorSpace;
+renderer.toneMapping=THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure=1.15;
+document.body.appendChild(renderer.domElement);
+
+// Multi-scale deterministic noise: broad coastal hills + rocky detail.
+function hash(x,z){let n=Math.sin(x*127.1+z*311.7)*43758.5453;return n-Math.floor(n)}
+function noise(x,z){let ix=Math.floor(x),iz=Math.floor(z),fx=x-ix,fz=z-iz;fx=fx*fx*(3-2*fx);fz=fz*fz*(3-2*fz);
+ const a=hash(ix,iz),b=hash(ix+1,iz),c=hash(ix,iz+1),d=hash(ix+1,iz+1);
+ return THREE.MathUtils.lerp(THREE.MathUtils.lerp(a,b,fx),THREE.MathUtils.lerp(c,d,fx),fz)*2-1}
+function terrainHeight(x,z){return noise(x*.055,z*.055)*2.7+noise(x*.19,z*.19)*.72+noise(x*.62,z*.62)*.16}
+function canvasTexture(draw,w=256,h=256){const c=document.createElement('canvas');c.width=w;c.height=h;draw(c.getContext('2d'),w,h);const t=new THREE.CanvasTexture(c);t.wrapS=t.wrapT=THREE.RepeatWrapping;t.colorSpace=THREE.SRGBColorSpace;return t}
+function grainTexture(base,contrast){return canvasTexture((ctx,w,h)=>{ctx.fillStyle=base;ctx.fillRect(0,0,w,h);for(let i=0;i<9000;i++){let v=Math.random()*contrast;ctx.fillStyle=`rgba(255,255,255,${v/255})`;ctx.fillRect(Math.random()*w,Math.random()*h,1.4,1.4)}},256,256)}
+function bumpTexture(){return canvasTexture((ctx,w,h)=>{ctx.fillStyle='#777';ctx.fillRect(0,0,w,h);for(let i=0;i<5000;i++){let v=80+Math.random()*100;ctx.fillStyle=`rgb(${v},${v},${v})`;ctx.beginPath();ctx.arc(Math.random()*w,Math.random()*h,Math.random()*2.2,0,Math.PI*2);ctx.fill()}},256,256)}
+const roadBump=bumpTexture(),rockBump=bumpTexture(),barkBump=bumpTexture();
+const roadMat=new THREE.MeshStandardMaterial({color:0x33383a,map:grainTexture('#34383a',90),bumpMap:roadBump,bumpScale:.14,roughness:.94});
+const rockMat=new THREE.MeshStandardMaterial({color:0x77736b,map:grainTexture('#77736b',65),bumpMap:rockBump,bumpScale:.28,roughness:1});
+const grassMat=new THREE.MeshStandardMaterial({color:0x4c6241,roughness:1});
+const barkMat=new THREE.MeshStandardMaterial({color:0x594331,bumpMap:barkBump,bumpScale:.2,roughness:1});
+const leafMat=new THREE.MeshStandardMaterial({color:0x344f36,roughness:.92,side:THREE.DoubleSide});
+const paintMat=new THREE.MeshPhysicalMaterial({color:0xa62920,metalness:.35,roughness:.23,clearcoat:1,clearcoatRoughness:.12});
+const chromeMat=new THREE.MeshStandardMaterial({color:0xb9c5c8,metalness:1,roughness:.09});
+const tireMat=new THREE.MeshStandardMaterial({color:0x101214,roughness:.98});
+
+// Sunset sky and environment generated from a physical sky model.
+const sky=new Sky();sky.scale.setScalar(450000);scene.add(sky);
+sky.material.uniforms.turbidity.value=8;sky.material.uniforms.rayleigh.value=2.3;
+sky.material.uniforms.mieCoefficient.value=.006;sky.material.uniforms.mieDirectionalG.value=.82;
+const sun=new THREE.Vector3();sun.setFromSphericalCoords(1,THREE.MathUtils.degToRad(83),THREE.MathUtils.degToRad(215));
+sky.material.uniforms.sunPosition.value.copy(sun);
+const hemi=new THREE.HemisphereLight(0x9fc4df,0x342b2b,1.0);scene.add(hemi);
+const sunLight=new THREE.DirectionalLight(0xffb77a,3.0);sunLight.position.set(-80,55,-120);sunLight.castShadow=true;
+sunLight.shadow.mapSize.set(2048,2048);sunLight.shadow.camera.left=-70;sunLight.shadow.camera.right=70;
+sunLight.shadow.camera.top=70;sunLight.shadow.camera.bottom=-70;sunLight.shadow.bias=-.00025;
+sunLight.shadow.radius=5;scene.add(sunLight);
+
+// Curving coastal road, built as a continuous ribbon.
+function roadX(z){return Math.sin(z*.0035)*24+Math.sin(z*.009)*5}
+const roadGeo=new THREE.BufferGeometry(),verts=[],uv=[],indices=[];
+const N=900;
+for(let i=0;i<=N;i++){let z=80-i*1.5,x=roadX(z),y=terrainHeight(x,z)+.24;
+ verts.push(x-5.2,y,z,x+5.2,y,z);uv.push(0,i*.22,1,i*.22);
+ if(i<N){let k=i*2;indices.push(k,k+2,k+1,k+1,k+2,k+3)}}
+roadGeo.setAttribute('position',new THREE.Float32BufferAttribute(verts,3));roadGeo.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));roadGeo.setIndex(indices);roadGeo.computeVertexNormals();
+const road=new THREE.Mesh(roadGeo,roadMat);road.receiveShadow=true;scene.add(road);
+
+// Terrain meshes on both sides; every vertex receives multi-frequency displacement.
+function makeTerrain(side){const v=[],ind=[],uvs=[];const nx=42,nz=240;
+ for(let j=0;j<=nz;j++){let z=90-j*3.8;for(let i=0;i<=nx;i++){let d=5.4+i*1.9,x=roadX(z)+side*d;v.push(x,terrainHeight(x,z)-.15,z);uvs.push(i*.16,j*.16);
+ if(i<nx&&j<nz){let k=j*(nx+1)+i;ind.push(k,k+nx+1,k+1,k+1,k+nx+1,k+nx+2)}}}
+ const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(v,3));g.setAttribute('uv',new THREE.Float32BufferAttribute(uvs,2));g.setIndex(ind);g.computeVertexNormals();
+ const m=new THREE.Mesh(g,side<0?grassMat:rockMat);m.receiveShadow=true;scene.add(m)}
+makeTerrain(-1);makeTerrain(1);
+
+// Lagoon with animated waves and planar reflection (Water renders a reflected scene).
+const waterNormals=new THREE.TextureLoader().load('https://threejs.org/examples/textures/waternormals.jpg',t=>{t.wrapS=t.wrapT=THREE.RepeatWrapping});
+const water=new Water(new THREE.PlaneGeometry(1500,1500),{textureWidth:512,textureHeight:512,waterNormals,
+ sunDirection:sun.clone().normalize(),sunColor:0xffd19b,waterColor:0x17495b,distortionScale:3.2,
+ fog:true,alpha:.91});water.rotation.x=-Math.PI/2;water.position.set(0,-1.7,-400);scene.add(water);
+
+// Trees and rocks along the coast. Leaf material is deliberately thin/translucent-looking.
+const trunkGeo=new THREE.CylinderGeometry(.16,.28,3.2,7);
+const crownGeo=new THREE.IcosahedronGeometry(1.7,1);
+for(let i=0;i<125;i++){let z=65-i*4.8,side=(i%2?1:-1),d=7+Math.random()*13,x=roadX(z)+side*d,y=terrainHeight(x,z);
+ const tree=new THREE.Group();tree.position.set(x,y,z);tree.rotation.z=(Math.random()-.5)*.16;
+ const trunk=new THREE.Mesh(trunkGeo,barkMat);trunk.position.y=1.5;trunk.castShadow=true;trunk.receiveShadow=true;tree.add(trunk);
+ const crown=new THREE.Mesh(crownGeo,leafMat);crown.position.set(0,4.0,0);crown.scale.set(.85,1.35,.85);crown.castShadow=true;tree.add(crown);scene.add(tree);
+ if(i%2===0){const r=new THREE.Mesh(new THREE.DodecahedronGeometry(1+Math.random()*1.8,1),rockMat);r.position.set(x+side*2,y+.5,z-1);r.scale.y=.7;r.castShadow=true;r.receiveShadow=true;scene.add(r)}}
+
+// Low roadside grass tufts.
+const grassGeo=new THREE.ConeGeometry(.09,.7,4);
+for(let i=0;i<900;i++){let z=60-Math.random()*1250,side=Math.random()<.5?-1:1,d=5.8+Math.random()*9,x=roadX(z)+side*d;
+ let g=new THREE.Mesh(grassGeo,grassMat);g.position.set(x,terrainHeight(x,z)+.25,z);g.rotation.z=(Math.random()-.5)*.5;g.scale.setScalar(.5+Math.random());scene.add(g)}
+
+// Car model: glossy body, metallic trim, matte tires.
+const car=new THREE.Group();scene.add(car);
+const body=new THREE.Mesh(new THREE.BoxGeometry(2.05,.62,4.1),paintMat);body.position.y=.88;body.castShadow=true;car.add(body);
+const hood=new THREE.Mesh(new THREE.BoxGeometry(1.9,.24,1.15),paintMat);hood.position.set(0,1.18,-1.28);hood.castShadow=true;car.add(hood);
+const cabin=new THREE.Mesh(new THREE.BoxGeometry(1.62,.68,1.85),new THREE.MeshPhysicalMaterial({color:0x182b35,metalness:.55,roughness:.13,transparent:true,opacity:.88,clearcoat:1}));
+cabin.position.set(0,1.48,.1);cabin.castShadow=true;car.add(cabin);
+const bumper=new THREE.Mesh(new THREE.BoxGeometry(2.08,.18,.2),chromeMat);bumper.position.set(0,.63,-2.08);car.add(bumper);
+const wheels=[];
+for(let x of [-1.05,1.05])for(let z of [-1.35,1.35]){let w=new THREE.Mesh(new THREE.CylinderGeometry(.43,.43,.28,20),tireMat);w.rotation.z=Math.PI/2;w.position.set(x,.53,z);w.castShadow=true;car.add(w);wheels.push(w);
+ let hub=new THREE.Mesh(new THREE.CylinderGeometry(.19,.19,.3,16),chromeMat);hub.rotation.z=Math.PI/2;hub.position.copy(w.position);car.add(hub)}
+for(let x of [-.67,.67]){let lamp=new THREE.Mesh(new THREE.BoxGeometry(.42,.2,.06),new THREE.MeshStandardMaterial({color:0xffe5ad,emissive:0xffc36c,emissiveIntensity:2}));lamp.position.set(x,1.02,-2.08);car.add(lamp)}
+car.position.set(roadX(0),terrainHeight(roadX(0),0),0);
+
+// Headlight beams as soft transparent cones; volumetric-style sun shafts in fog.
+for(let x of [-.67,.67]){let beam=new THREE.Mesh(new THREE.ConeGeometry(2.2,19,24,1,true),new THREE.MeshBasicMaterial({color:0xffd89b,transparent:true,opacity:.075,depthWrite:false,side:THREE.DoubleSide}));
+ beam.rotation.x=-Math.PI/2;beam.position.set(x,.95,-11);car.add(beam)}
+for(let i=0;i<5;i++){let shaft=new THREE.Mesh(new THREE.ConeGeometry(8+i*2,75,18,1,true),new THREE.MeshBasicMaterial({color:0xffc18a,transparent:true,opacity:.018,depthWrite:false,side:THREE.DoubleSide}));
+ shaft.position.set(-32+i*15,24,-100-i*50);shaft.rotation.x=Math.PI;scene.add(shaft)}
+
+// Particle pool: dust and leaf flecks emitted behind wheels.
+const particleCount=520,particleGeo=new THREE.BufferGeometry(),pArray=new Float32Array(particleCount*3),pLife=new Float32Array(particleCount),pVel=[];
+for(let i=0;i<particleCount;i++){pArray[i*3]=9999;pArray[i*3+1]=9999;pArray[i*3+2]=9999;pVel.push(new THREE.Vector3())}
+particleGeo.setAttribute('position',new THREE.BufferAttribute(pArray,3));
+const particles=new THREE.Points(particleGeo,new THREE.PointsMaterial({color:0xc4a17b,size:.14,transparent:true,opacity:.75,depthWrite:false}));scene.add(particles);
+let particleCursor=0;
+function emit(x,y,z,power){for(let n=0;n<Math.floor(2+power*5);n++){let i=particleCursor++%particleCount;pArray[i*3]=x+(Math.random()-.5)*1.3;pArray[i*3+1]=y+.2;pArray[i*3+2]=z+1.2;
+ pLife[i]=.5+Math.random()*.9;pVel[i].set((Math.random()-.5)*power*2,.5+Math.random()*power,(1+Math.random()*2)*power)}}
+
+// Controls and driving physics.
+const keys={};addEventListener('keydown',e=>{keys[e.key.toLowerCase()]=true;if(e.code==='Space')e.preventDefault();if(e.key.toLowerCase()==='r')reset()});
+addEventListener('keyup',e=>keys[e.key.toLowerCase()]=false);
+let speed=0,steer=0,offset=0,lastTime=performance.now(),shake=0;
+function reset(){speed=0;steer=0;offset=0}
+const clock=new THREE.Clock();
+function animate(){requestAnimationFrame(animate);let dt=Math.min(clock.getDelta(),.035),t=clock.elapsedTime;
+ const accel=keys['arrowup']||keys['w'],brake=keys['arrowdown']||keys['s'],left=keys['arrowleft']||keys['a'],right=keys['arrowright']||keys['d'],hand=keys[' '];
+ speed+= (accel?25:0)*dt;speed-= (brake?38:8)*dt;if(hand)speed-=24*dt;speed=THREE.MathUtils.clamp(speed,0,74);
+ steer+=( (right?1:0)-(left?1:0) )*dt*2.7;steer*=Math.pow(.08,dt);offset+=steer*speed*dt*.42;offset=THREE.MathUtils.clamp(offset,-8,8);
+ const z=car.position.z-speed*dt*.72;car.position.z=z;
+ const center=roadX(z);car.position.x=center+offset;car.position.y=terrainHeight(car.position.x,z)+.12;
+ car.rotation.y=-steer*.35;car.rotation.z=-steer*.08;
+ wheels.forEach(w=>w.rotation.x-=speed*dt*1.9);
+ if(speed>5&&(Math.abs(offset)>4.2||accel||hand)){emit(car.position.x-1,car.position.y-.15,z+1.2,speed/45);emit(car.position.x+1,car.position.y-.15,z+1.2,speed/45)}
+ for(let i=0;i<particleCount;i++){if(pLife[i]>0){pLife[i]-=dt;pArray[i*3]+=pVel[i].x*dt;pArray[i*3+1]+=pVel[i].y*dt;pArray[i*3+2]+=pVel[i].z*dt;pVel[i].y-=1.8*dt}else{pArray[i*3+1]=-999}}
+ particleGeo.attributes.position.needsUpdate=true;
+ water.material.uniforms.time.value+=dt;
+ // Camera follows from behind with a little speed-dependent shake and steering lag.
+ const target=new THREE.Vector3(car.position.x*.45,car.position.y+4.1,car.position.z+10.5);
+ camera.position.lerp(target,1-Math.pow(.001,dt));
+ camera.lookAt(car.position.x,car.position.y+1.1,car.position.z-10);
+ camera.rotation.z=THREE.MathUtils.lerp(camera.rotation.z,-steer*.025,.04);
+ document.querySelector('#kmh').textContent=String(Math.round(speed*3.6)).padStart(3,'0');
+ renderer.render(scene,camera);
+}
+animate();loading.style.display='none';
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight)});
+</script>
+</body></html>
